@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 
 namespace AnimeStudio
 {
@@ -921,13 +922,56 @@ namespace AnimeStudio
         }
     }
 
+    // One (offset, length, flags) range of a decompressed Endfield
+    // HGSCLRU platform blob. Observed ranges tile the blob exactly: the last
+    // offset plus length equals that platform's decompressed length.
+    public class HgShaderBlobRange
+    {
+        public uint m_Offset;
+        public uint m_Length;
+        public uint m_Flags;
+
+        public HgShaderBlobRange(ObjectReader reader)
+        {
+            m_Offset = reader.ReadUInt32();
+            m_Length = reader.ReadUInt32();
+            m_Flags = reader.ReadUInt32();
+        }
+    }
+
+    public class HgShaderBlobPlatform
+    {
+        public uint m_Header;
+        public List<HgShaderBlobRange> m_Ranges;
+
+        public HgShaderBlobPlatform(ObjectReader reader)
+        {
+            m_Header = reader.ReadUInt32();
+            int count = reader.ReadInt32Count(12, "HgShaderBlobPlatform.m_Ranges");
+            m_Ranges = new List<HgShaderBlobRange>(count);
+            for (int i = 0; i < count; i++)
+            {
+                m_Ranges.Add(new HgShaderBlobRange(reader));
+            }
+        }
+    }
+
     public class SubShaderBlob
     {
+        // Endfield (2026-11 client) replaces the inline blob with this 8-byte
+        // marker and moves the compressed bytes into the bundle's .resS. The
+        // extra fields that follow are not declared in the serialized type
+        // tree, so the generic type-tree reader cannot read such a Shader.
+        public static readonly byte[] HgExternalBlobMarker = Encoding.ASCII.GetBytes("HGSCLRU");
+
         public int m_ShaderLOD;
         public byte[] m_CompressedBlob;
         public uint[][] m_Offsets;
         public uint[][] m_CompressedLengths;
         public uint[][] m_DecompressedLengths;
+        public byte[] m_HgBlobMarker;
+        public List<HgShaderBlobPlatform> m_HgPlatforms;
+        public StreamingInfo m_HgStreamData;
 
         public SubShaderBlob(ObjectReader reader)
         {
@@ -937,6 +981,48 @@ namespace AnimeStudio
             m_Offsets = reader.ReadUInt32ArrayArray();
             m_CompressedLengths = reader.ReadUInt32ArrayArray();
             m_DecompressedLengths = reader.ReadUInt32ArrayArray();
+            if (IsHgExternalBlobMarker(m_CompressedBlob))
+            {
+                ReadHgExternalBlob(reader);
+            }
+        }
+
+        public static bool IsHgExternalBlobMarker(byte[] blob) =>
+            blob != null
+            && blob.Length == HgExternalBlobMarker.Length + 1
+            && blob.AsSpan(0, HgExternalBlobMarker.Length).SequenceEqual(HgExternalBlobMarker);
+
+        private void ReadHgExternalBlob(ObjectReader reader)
+        {
+            m_HgBlobMarker = m_CompressedBlob;
+            if (m_HgBlobMarker[HgExternalBlobMarker.Length] != 1)
+            {
+                throw new InvalidDataException($"Unsupported HGSCLRU shader blob version {m_HgBlobMarker[HgExternalBlobMarker.Length]}.");
+            }
+            int platformCount = reader.ReadInt32Count(8, "SubShaderBlob.m_HgPlatforms");
+            m_HgPlatforms = new List<HgShaderBlobPlatform>(platformCount);
+            for (int i = 0; i < platformCount; i++)
+            {
+                m_HgPlatforms.Add(new HgShaderBlobPlatform(reader));
+            }
+            m_HgStreamData = new StreamingInfo(reader);
+
+            long expectedSize = 0;
+            for (int i = 0; i < m_CompressedLengths.Length; i++)
+            {
+                for (int j = 0; j < m_CompressedLengths[i].Length; j++)
+                {
+                    expectedSize = Math.Max(expectedSize, (long)m_Offsets[i][j] + m_CompressedLengths[i][j]);
+                }
+            }
+            if (platformCount != m_DecompressedLengths.Length || m_HgStreamData.size < expectedSize || string.IsNullOrEmpty(m_HgStreamData.path))
+            {
+                throw new InvalidDataException(
+                    $"HGSCLRU shader blob does not match its lengths: platforms={platformCount}/{m_DecompressedLengths.Length}, " +
+                    $"stream size={m_HgStreamData.size}, required={expectedSize}, path='{m_HgStreamData.path}'.");
+            }
+            var resourceReader = new ResourceReader(m_HgStreamData.path, reader.assetsFile, m_HgStreamData.offset, m_HgStreamData.size);
+            m_CompressedBlob = resourceReader.GetData();
         }
     }
 

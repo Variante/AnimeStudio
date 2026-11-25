@@ -965,6 +965,9 @@ namespace AnimeStudio
             return JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
         }
 
+        private static bool IsZstdFrame(ReadOnlySpan<byte> data) =>
+            data.Length >= 4 && BinaryPrimitives.ReadUInt32LittleEndian(data) == 0xFD2FB528u;
+
         private static string ConvertSerializedShader(Shader shader, IReadOnlyList<SubShaderBlob> subShaderBlobs)
         {
             if (subShaderBlobs.Count == 1)
@@ -997,7 +1000,8 @@ namespace AnimeStudio
                     subShaderBlob.m_Offsets,
                     subShaderBlob.m_CompressedLengths,
                     subShaderBlob.m_DecompressedLengths,
-                    subShaderBlob.m_ShaderLOD);
+                    subShaderBlob.m_ShaderLOD,
+                    subShaderBlob.m_HgPlatforms);
             }
             finally
             {
@@ -1025,17 +1029,34 @@ namespace AnimeStudio
             uint[][] offsets,
             uint[][] compressedLengths,
             uint[][] decompressedLengths,
-            int? shaderLod)
+            int? shaderLod,
+            IReadOnlyList<HgShaderBlobPlatform> hgPlatforms = null)
         {
             var length = shader.platforms.Length;
+            if (hgPlatforms != null && hgPlatforms.Count != length)
+            {
+                throw new InvalidDataException($"HGSCLRU shader blob has {hgPlatforms.Count} platform range tables for {length} platforms.");
+            }
             var shaderPrograms = new ShaderProgram[length];
             for (var i = 0; i < length; i++)
             {
+                // A shader without passes serializes empty per-platform rows;
+                // that platform then simply has no program blob.
+                if (i >= offsets.Length || i >= compressedLengths.Length || i >= decompressedLengths.Length)
+                {
+                    continue;
+                }
                 for (var j = 0; j < offsets[i].Length; j++)
                 {
                     var offset = offsets[i][j];
                     var compressedLength = compressedLengths[i][j];
                     var decompressedLength = decompressedLengths[i][j];
+                    if (compressedLength == 0 && decompressedLength == 0)
+                    {
+                        // Shaders without programs (e.g. Standard) serialize a
+                        // single all-zero row per platform.
+                        continue;
+                    }
                     var decompressedBytes = new byte[decompressedLength];
                     if (shader.assetsFile.game.Type.IsGISubGroup())
                     {
@@ -1043,17 +1064,41 @@ namespace AnimeStudio
                     }
                     else
                     {
-                        var numWrite = LZ4.Instance.Decompress(compressedBlob.AsSpan().Slice((int)offset, (int)compressedLength), decompressedBytes.AsSpan().Slice(0, (int)decompressedLength));
-                        if (numWrite != decompressedLength)
+                        var compressedSlice = compressedBlob.AsSpan().Slice((int)offset, (int)compressedLength);
+                        if (IsZstdFrame(compressedSlice))
                         {
-                            throw new IOException($"Lz4 decompression error, write {numWrite} bytes but expected {decompressedLength} bytes");
+                            // Endfield's external HGSCLRU blobs (.resS) store each
+                            // platform program as one Zstandard frame.
+                            using var decompressor = new ZstdSharp.Decompressor();
+                            var numWrite = decompressor.Unwrap(compressedSlice, decompressedBytes.AsSpan());
+                            if (numWrite != decompressedLength)
+                            {
+                                throw new IOException($"Zstd decompression error, write {numWrite} bytes but expected {decompressedLength} bytes");
+                            }
+                        }
+                        else
+                        {
+                            var numWrite = LZ4.Instance.Decompress(compressedSlice, decompressedBytes.AsSpan().Slice(0, (int)decompressedLength));
+                            if (numWrite != decompressedLength)
+                            {
+                                throw new IOException($"Lz4 decompression error, write {numWrite} bytes but expected {decompressedLength} bytes");
+                            }
                         }
                     }
                     using (var blobReader = new EndianBinaryReader(new MemoryStream(decompressedBytes), EndianType.LittleEndian))
                     {
                         if (j == 0)
                         {
-                            shaderPrograms[i] = new ShaderProgram(blobReader, shader);
+                            // HGSCLRU blobs carry the subprogram entry table in the
+                            // serialized Shader; the decompressed bytes hold only
+                            // the subprograms themselves.
+                            shaderPrograms[i] = hgPlatforms != null
+                                ? new ShaderProgram(hgPlatforms[i], shader)
+                                : new ShaderProgram(blobReader, shader);
+                        }
+                        if (shaderPrograms[i] == null)
+                        {
+                            throw new InvalidDataException($"Shader program segment {j} for platform {i} precedes its entry table.");
                         }
                         shaderPrograms[i].Read(blobReader, j);
                     }
@@ -2152,6 +2197,13 @@ namespace AnimeStudio
                 Segment = reader.ReadInt32();
             }
         }
+
+        public ShaderSubProgramEntry(HgShaderBlobRange range)
+        {
+            Offset = checked((int)range.m_Offset);
+            Length = checked((int)range.m_Length);
+            Segment = checked((int)range.m_Flags);
+        }
     }
 
     public class ShaderProgram
@@ -2174,6 +2226,12 @@ namespace AnimeStudio
             {
                 hasUpdatedGpuProgram = SerializedSubProgram.HasInstancedStructuredBuffers(shader.serializedType) || SerializedSubProgram.HasGlobalLocalKeywordIndices(shader.serializedType);
             }
+        }
+
+        public ShaderProgram(HgShaderBlobPlatform platform, Shader shader)
+        {
+            entries = platform.m_Ranges.Select(range => new ShaderSubProgramEntry(range)).ToArray();
+            m_SubPrograms = new ShaderSubProgram[entries.Length];
         }
 
         public void Read(EndianBinaryReader reader, int segment)
