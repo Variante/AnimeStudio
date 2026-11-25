@@ -537,7 +537,7 @@ namespace AnimeStudio.CLI
                     return true;
                 }
                 Logger.Info("No files selected for export after map/filter matching; nothing to export.");
-                return true;
+                return false;
             }
 
             var i = 0;
