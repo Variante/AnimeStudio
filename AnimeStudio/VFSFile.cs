@@ -123,6 +123,24 @@ namespace AnimeStudio
 
             reader.Position = Offset + dataOffset;
 
+            // Blocks flagged 0x80 (from the 2026-11 client) carry a per-file vfsExtra and an
+            // extra keystream layer applied inside the protected UnityPlayer VFS reader. It is
+            // not recovered offline, so the entry is rejected rather than decoded to bad bytes.
+            // Leave the reader at the entry's end so a sequential chunk scan resumes at the
+            // next entry instead of inside this one.
+            var encodedBlock = m_BlocksInfo.FindIndex(x => ((int)x.flags & 0x80) != 0);
+            if (encodedBlock >= 0)
+            {
+                long compressedTotal = 0;
+                foreach (var block in m_BlocksInfo)
+                    compressedTotal += block.compressedSize;
+                reader.Position = Math.Min(reader.Length, Offset + dataOffset + compressedTotal);
+                var encoded = m_BlocksInfo[encodedBlock];
+                throw new NotSupportedException(
+                    $"VFS bundle '{path}' block {encodedBlock} uses unsupported 0x80 block encoding " +
+                    $"(flags=0x{(int)encoded.flags:X}, extra=0x{encoded.vfsExtra:X8}).");
+            }
+
             //
             using var blocksStream = CreateBlocksStream(path);
             ReadBlocks(reader, blocksStream, game, path);
@@ -222,7 +240,7 @@ namespace AnimeStudio
             for (var blockIndex = 0; blockIndex < m_BlocksInfo.Count; blockIndex++)
             {
                 var blockInfo = m_BlocksInfo[blockIndex];
-                var compressionType = (int)blockInfo.flags; // no mask
+                var compressionType = (int)blockInfo.flags;
                 Logger.Verbose($"Block compression type {compressionType}");
 
                 switch (compressionType)

@@ -80,6 +80,7 @@ namespace AnimeStudio
             public uint compressedSize;
             public uint uncompressedSize;
             public StorageBlockFlags flags;
+            public uint vfsExtra;
 
             public override string ToString()
             {

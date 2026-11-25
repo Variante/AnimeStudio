@@ -526,9 +526,17 @@ namespace AnimeStudio.CLI
             var selectedFiles = inputFiles.GetSelectedFiles();
             if (selectedFiles.Length == 0)
             {
-                Logger.Warning("No files selected for export after map/filter matching.");
-                ObjectIndexJsonlWriter.Current?.RecordError("no_selected_files", "No input files were selected for export.");
-                anyExportErrors = true;
+                // An empty input root is a failure. A map/filter that matches
+                // nothing in a populated root is a valid empty export: a small
+                // overlay layer can hold no asset of the requested type.
+                if (!inputFiles.InputRootHasFiles())
+                {
+                    Logger.Warning("No input files found for export.");
+                    ObjectIndexJsonlWriter.Current?.RecordError("no_input_files", "The input root contains no files.");
+                    anyExportErrors = true;
+                    return true;
+                }
+                Logger.Info("No files selected for export after map/filter matching; nothing to export.");
                 return true;
             }
 
@@ -681,6 +689,12 @@ namespace AnimeStudio.CLI
             }
 
             public string[] GetSelectedFiles() => files ?? GetInputFiles();
+
+            // Independent of any selection: true when the input root itself holds a file.
+            public bool InputRootHasFiles() =>
+                input.Attributes.HasFlag(FileAttributes.Directory)
+                    ? Directory.EnumerateFiles(input.FullName, "*.*", SearchOption.AllDirectories).Any()
+                    : input.Exists;
 
             public void SetSelectedFiles(IEnumerable<string> selectedFiles)
             {

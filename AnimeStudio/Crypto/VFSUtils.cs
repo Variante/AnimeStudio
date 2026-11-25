@@ -225,11 +225,19 @@ namespace AnimeStudio
                         break;
                 }
 
+                // Records whose flags carry 0x80 append four more bytes (seen from the 2026-11 client on).
+                uint extra = 0;
+                if (game == GameType.ArknightsEndfield && (flags & 0x80) != 0)
+                {
+                    extra = reader.ReadUInt32();
+                }
+
                 blocks.Add(new BundleFile.StorageBlock
                 {
                     flags = (StorageBlockFlags)flags,
                     uncompressedSize = uncompressedSize,
                     compressedSize = compressedSize,
+                    vfsExtra = extra,
                 });
 
                 Logger.Verbose($"Block {i} Info: {blocks[i]}");
