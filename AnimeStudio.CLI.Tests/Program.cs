@@ -75,6 +75,7 @@ static class Program
         StreamExtensionsTests.Run();
         VFSDirectoryInfoTests.Run();
         VFSFileType5Tests.Run();
+        VFSFile0x80Tests.Run();
         VFSInnerStructureTests.Run();
         TestEndfieldCompressDataRecords();
         TestEndfieldCompressDataRejectsMalformedContainers();

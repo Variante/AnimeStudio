@@ -226,10 +226,12 @@ namespace AnimeStudio
                 }
 
                 // Records whose flags carry 0x80 append four more bytes (seen from the 2026-11 client on).
+                // The value is little-endian (0x0BDDC1B0 / 0x0BDDC9B0) even though the surrounding
+                // fields go through the big-endian reader, so it is decoded explicitly.
                 uint extra = 0;
                 if (game == GameType.ArknightsEndfield && (flags & 0x80) != 0)
                 {
-                    extra = reader.ReadUInt32();
+                    extra = BinaryPrimitives.ReadUInt32LittleEndian(reader.ReadBytes(4));
                 }
 
                 blocks.Add(new BundleFile.StorageBlock
@@ -443,6 +445,140 @@ namespace AnimeStudio
             }
         }
 
+        public const int Max0x80BlockBytes = 0x100000;
+
+        private readonly record struct CounterLaneRule(byte Lane, byte Multiplier, byte InnerKey, byte InnerXor, byte OuterXor);
+
+        private sealed class Vfs0x80SeedSchedule
+        {
+            public readonly byte[] FixedMask;
+            public readonly byte[] LoLut;
+            public readonly byte[] HiLut;
+
+            public Vfs0x80SeedSchedule(
+                byte[] fixedMask16,
+                CounterLaneRule[] loRules,
+                CounterLaneRule[] hiRules)
+            {
+                FixedMask = fixedMask16;
+                LoLut = BuildLaneLut(loRules);
+                HiLut = BuildLaneLut(hiRules);
+            }
+
+            private static byte[] BuildLaneLut(CounterLaneRule[] rules)
+            {
+                var sbox = CryptoHelper.VFSAESSBox;
+                var lut = new byte[rules.Length * 256];
+                for (int r = 0; r < rules.Length; r++)
+                {
+                    var rule = rules[r];
+                    int rowOffset = r * 256;
+                    for (int ctr = 0; ctr < 256; ctr++)
+                    {
+                        byte inner = sbox[ctr ^ rule.InnerKey];
+                        byte mixed = GfMul(inner, rule.Multiplier);
+                        lut[rowOffset + ctr] = (byte)(sbox[mixed ^ rule.InnerXor] ^ rule.OuterXor);
+                    }
+                }
+                return lut;
+            }
+        }
+
+        private static readonly Dictionary<uint, Vfs0x80SeedSchedule> Vfs0x80Schedules = new()
+        {
+            [0x0BDDC1B0u] = new Vfs0x80SeedSchedule(
+                // Constant lanes {0,1,4,7,10,11,13,14}; dynamic lanes {2,3,5,6,8,9,12,15} are overwritten per 16-byte block.
+                new byte[16] { 0xD1, 0x9A, 0x00, 0x00, 0x83, 0x00, 0x00, 0x94, 0x00, 0x00, 0x6B, 0x7C, 0x00, 0x49, 0xEE, 0x00 },
+                new[]
+                {
+                    new CounterLaneRule(3,  3, 0xF6, 0xF9, 0x82),
+                    new CounterLaneRule(6,  1, 0xF6, 0x5B, 0x46),
+                    new CounterLaneRule(9,  1, 0xF6, 0x2E, 0x6F),
+                    new CounterLaneRule(12, 2, 0xF6, 0x5E, 0x83),
+                },
+                new[]
+                {
+                    new CounterLaneRule(2,  1, 0xF7, 0xCD, 0x27),
+                    new CounterLaneRule(5,  2, 0xF7, 0x4B, 0x0B),
+                    new CounterLaneRule(8,  3, 0xF7, 0xDB, 0x20),
+                    new CounterLaneRule(15, 1, 0xF7, 0xF8, 0xC8),
+                }),
+            [0x0BDDC9B0u] = new Vfs0x80SeedSchedule(
+                new byte[16] { 0xE8, 0x4F, 0x00, 0x00, 0x04, 0x00, 0x00, 0xDE, 0x00, 0x00, 0x03, 0xAF, 0x00, 0x40, 0xE5, 0x00 },
+                new[]
+                {
+                    new CounterLaneRule(3,  3, 0x03, 0x04, 0x71),
+                    new CounterLaneRule(6,  1, 0x03, 0x53, 0x74),
+                    new CounterLaneRule(9,  1, 0x03, 0xEF, 0xA0),
+                    new CounterLaneRule(12, 2, 0x03, 0x5A, 0x02),
+                },
+                new[]
+                {
+                    new CounterLaneRule(2,  1, 0x39, 0xA2, 0x53),
+                    new CounterLaneRule(5,  2, 0x39, 0x31, 0x4E),
+                    new CounterLaneRule(8,  3, 0x39, 0x85, 0xDB),
+                    new CounterLaneRule(15, 1, 0x39, 0x6C, 0x2B),
+                }),
+        };
+
+        public static bool IsSupported0x80Extra(uint extra) => Vfs0x80Schedules.ContainsKey(extra);
+
+        public static void Decrypt0x80Block(Span<byte> buffer, uint extra, GameType game)
+        {
+            if (game != GameType.ArknightsEndfield)
+            {
+                throw new NotSupportedException(
+                    $"VFS 0x80 block decryption is only supported for {GameType.ArknightsEndfield}, got {game}.");
+            }
+
+            if (buffer.Length > Max0x80BlockBytes)
+            {
+                throw new NotSupportedException(
+                    $"VFS 0x80 block length {buffer.Length} exceeds supported 2-byte counter limit ({Max0x80BlockBytes} bytes) for extra=0x{extra:X8}.");
+            }
+
+            if (!Vfs0x80Schedules.TryGetValue(extra, out var schedule))
+            {
+                throw new NotSupportedException($"Unsupported VFS 0x80 extra seed 0x{extra:X8}.");
+            }
+
+            Span<byte> keystream = stackalloc byte[16];
+            schedule.FixedMask.CopyTo(keystream);
+
+            int ctr = 0;
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int ctrLo = ctr & 0xFF;
+                int ctrHi = (ctr >> 8) & 0xFF;
+
+                keystream[3] = schedule.LoLut[0 * 256 + ctrLo];
+                keystream[6] = schedule.LoLut[1 * 256 + ctrLo];
+                keystream[9] = schedule.LoLut[2 * 256 + ctrLo];
+                keystream[12] = schedule.LoLut[3 * 256 + ctrLo];
+
+                keystream[2] = schedule.HiLut[0 * 256 + ctrHi];
+                keystream[5] = schedule.HiLut[1 * 256 + ctrHi];
+                keystream[8] = schedule.HiLut[2 * 256 + ctrHi];
+                keystream[15] = schedule.HiLut[3 * 256 + ctrHi];
+
+                int blockLen = Math.Min(16, buffer.Length - offset);
+                for (int lane = 0; lane < blockLen; lane++)
+                    buffer[offset + lane] ^= keystream[lane];
+
+                offset += 16;
+                ctr++;
+            }
+        }
+
+        private static byte GfMul(byte value, byte multiplier) => multiplier switch
+        {
+            1 => value,
+            2 => VFSAES.XTime(value),
+            3 => (byte)(VFSAES.XTime(value) ^ value),
+            _ => throw new ArgumentOutOfRangeException(nameof(multiplier), multiplier, "Unsupported AES MixColumns multiplier.")
+        };
+
         private static ushort BitConcat(byte a, byte b) => (ushort)(((ushort)a << 8) | (ushort)b);
         private static uint BitConcat(ushort a, ushort b) => ((uint)a << 16) | (uint)b;
         private static ulong BitConcat(uint a, uint b) => ((ulong)a << 32) | (ulong)b;
@@ -550,7 +686,7 @@ namespace AnimeStudio
                     s[i][j] ^= k[i, j];
         }
 
-        private static byte XTime(byte a) => (byte)(((a & 0x80) != 0) ? ((a << 1) ^ 0x1B) & 0xFF : (a << 1));
+        internal static byte XTime(byte a) => (byte)(((a & 0x80) != 0) ? ((a << 1) ^ 0x1B) & 0xFF : (a << 1));
 
         private static void MixSingleColumn(byte[] a)
         {

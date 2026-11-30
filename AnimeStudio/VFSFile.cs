@@ -123,12 +123,12 @@ namespace AnimeStudio
 
             reader.Position = Offset + dataOffset;
 
-            // Blocks flagged 0x80 (from the 2026-11 client) carry a per-file vfsExtra and an
-            // extra keystream layer applied inside the protected UnityPlayer VFS reader. It is
-            // not recovered offline, so the entry is rejected rather than decoded to bad bytes.
+            // Reject blocks with unrecovered flags: 0x40 (runtime-keyed AES) or unsupported 0x80 variants
+            // (non-0x85, non-Endfield, unknown vfsExtra seed, or compressed length exceeding the 2-byte CTR limit).
             // Leave the reader at the entry's end so a sequential chunk scan resumes at the
             // next entry instead of inside this one.
-            var encodedBlock = m_BlocksInfo.FindIndex(x => ((int)x.flags & 0x80) != 0);
+            var encodedBlock = m_BlocksInfo.FindIndex(x =>
+                IsUnsupportedBlockEncoding((int)x.flags, x.vfsExtra, x.compressedSize, game));
             if (encodedBlock >= 0)
             {
                 long compressedTotal = 0;
@@ -136,8 +136,9 @@ namespace AnimeStudio
                     compressedTotal += block.compressedSize;
                 reader.Position = Math.Min(reader.Length, Offset + dataOffset + compressedTotal);
                 var encoded = m_BlocksInfo[encodedBlock];
+                var kind = ((int)encoded.flags & 0x80) != 0 ? "0x80" : "0x40";
                 throw new NotSupportedException(
-                    $"VFS bundle '{path}' block {encodedBlock} uses unsupported 0x80 block encoding " +
+                    $"VFS bundle '{path}' block {encodedBlock} uses unsupported {kind} block encoding " +
                     $"(flags=0x{(int)encoded.flags:X}, extra=0x{encoded.vfsExtra:X8}).");
             }
 
@@ -251,6 +252,7 @@ namespace AnimeStudio
                         blocksStream.Write(buffer);
                         break;
                     case 5:
+                    case 0x85:
                         var compressedSize = CheckedSize(blockInfo.compressedSize, nameof(blockInfo.compressedSize));
                         var uncompressedSize = CheckedSize(blockInfo.uncompressedSize, nameof(blockInfo.uncompressedSize));
 
@@ -267,7 +269,14 @@ namespace AnimeStudio
                             {
                                 ReadExactly(reader, compressedBytesSpan, path, blockIndex);
 
-                                VFSUtils.DecryptBlock(compressedBytesSpan, game);
+                                if (compressionType == 0x85)
+                                {
+                                    VFSUtils.Decrypt0x80Block(compressedBytesSpan, blockInfo.vfsExtra, game);
+                                }
+                                else
+                                {
+                                    VFSUtils.DecryptBlock(compressedBytesSpan, game);
+                                }
 
                                 // LZ4Inv this time. Do not publish the pooled span until
                                 // both decoding and the exact output-size gate pass.
@@ -281,8 +290,9 @@ namespace AnimeStudio
                             catch (Exception e)
                             {
                                 var actual = numWrite >= 0 ? numWrite.ToString() : "unknown";
+                                var typeLabel = compressionType == 0x85 ? "type-0x85" : "type-5";
                                 throw new IOException(
-                                    $"VFS bundle '{path}' block {blockIndex} type-5 decode failed: " +
+                                    $"VFS bundle '{path}' block {blockIndex} {typeLabel} decode failed: " +
                                     $"expected={uncompressedSize}, actual={actual} bytes; detail={BoundedExceptionMessage(e)}",
                                     e);
                             }
@@ -301,6 +311,18 @@ namespace AnimeStudio
                         throw new Exception($"Unsupported block compression type {compressionType}");
                 }
             }
+        }
+
+        private static bool IsUnsupportedBlockEncoding(int flags, uint vfsExtra, uint compressedSize, GameType game)
+        {
+            if ((flags & 0x40) != 0)
+                return true;
+            if ((flags & 0x80) == 0)
+                return false;
+            return game != GameType.ArknightsEndfield
+                || flags != 0x85
+                || !VFSUtils.IsSupported0x80Extra(vfsExtra)
+                || compressedSize > VFSUtils.Max0x80BlockBytes;
         }
 
         private void ReadFiles(Stream blocksStream, string path)
