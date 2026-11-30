@@ -76,6 +76,7 @@ static class Program
         VFSDirectoryInfoTests.Run();
         VFSFileType5Tests.Run();
         VFSFile0x80Tests.Run();
+        HGShaderCodeArchiveTests.Run();
         VFSInnerStructureTests.Run();
         TestEndfieldCompressDataRecords();
         TestEndfieldCompressDataRejectsMalformedContainers();

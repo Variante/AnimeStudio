@@ -22408,6 +22408,10 @@ namespace AnimeStudio.CLI
                         rawSidecar,
                         typedPayload
                     ));
+                    if (item.Type == ClassIDType.HGShader)
+                    {
+                        HGShaderStageExport.Attach(exportFullPath, item.Asset, typedPayload, ShouldExportShaderBytecodeSidecars());
+                    }
                     payload = typedPayload;
                 }
                 else

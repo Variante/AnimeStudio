@@ -2999,10 +2999,10 @@ namespace AnimeStudio
                             try
                             {
                                 var programCodeSpan = m_ProgramCode.AsSpan();
-                                var g = Compiler.Disassemble(programCodeSpan.GetPinnableReference(), new PointerUSize((ulong)programCodeSpan.Length), DisasmFlags.None, "");
+                                var disassembly = DisassembleDxbc(programCodeSpan);
 
                                 sb.Append($"// hash: {ComputeHash64(programCodeSpan):x8}\n");
-                                AppendProgramBody(sb, g.AsString(), "D3D disassembly");
+                                AppendProgramBody(sb, disassembly, "D3D disassembly");
                             }
                             catch (Exception e)
                             {
@@ -3060,8 +3060,8 @@ namespace AnimeStudio
 
                                 try
                                 {
-                                    var g = Compiler.Disassemble(buffSpan.GetPinnableReference(), new PointerUSize((ulong)buffSpan.Length), DisasmFlags.None, "");
-                                    AppendProgramBody(sb, g.AsString(), "D3D disassembly");
+                                    var disassembly = DisassembleDxbc(buffSpan);
+                                    AppendProgramBody(sb, disassembly, "D3D disassembly");
                                 }
                                 catch (Exception ex)
                                 {
@@ -3347,6 +3347,21 @@ namespace AnimeStudio
                 sb.Append("// DXBC container was parsed and preserved by offset/size/hash above.\n");
             }
         }
+        /// <summary>
+        /// D3D disassembly of a DXBC/SM2-3 program. The buffer is pinned and its
+        /// address passed: handing <c>span.GetPinnableReference()</c> to
+        /// <c>Compiler.Disassemble</c> binds the <c>IntPtr</c> overload with the
+        /// first byte's value as the pointer and crashes with an access violation.
+        /// </summary>
+        private static unsafe string DisassembleDxbc(ReadOnlySpan<byte> code)
+        {
+            fixed (byte* pointer = code)
+            {
+                using var blob = Compiler.Disassemble((IntPtr)pointer, new PointerUSize((ulong)code.Length), DisasmFlags.None, "");
+                return blob.AsString();
+            }
+        }
+
         public ulong ComputeHash64(Span<byte> data)
         {
             ulong hval = 0;

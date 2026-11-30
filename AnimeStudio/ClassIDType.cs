@@ -247,6 +247,12 @@ namespace AnimeStudio
         HGMeshRenderer = 0x508754A6,
         HGMeshRendererData = 0x50F4EE0C,
         HGTreeData = 0x59383C91,
+        // FourCC class IDs observed in installed serialized files; each object's
+        // TypeTree root names the class (GPPS, HGMT, HGSC, HGSV).
+        HGGPUParticleSystem = 0x47505053,
+        HGMaterial = 0x48474D54,
+        HGShader = 0x48475343,
+        HGShaderVariantCollection = 0x48475356,
         SmallestEditorClassID = 1000,
         PrefabInstance = 1001,
         EditorExtensionImpl = 1002,

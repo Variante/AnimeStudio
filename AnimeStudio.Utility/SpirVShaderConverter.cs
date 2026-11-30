@@ -62,15 +62,28 @@ namespace AnimeStudio
                 {
                     decodedStream.Position = 0;
                     var spirv = decodedStream.ToArray();
-                    if (SpirvHlslEmitter.TryEmit(spirv, null, 0, 50, out var hlsl, out var diagnostic))
+                    if (SpirvHlslEmitter.TryEmitHlslLadder(spirv, out var hlsl, out var diagnostic))
                     {
                         return hlsl;
                     }
+                    // HLSL cannot express some modules (PhysicalStorageBuffer64
+                    // addressing); Vulkan GLSL can.
+                    if (SpirvHlslEmitter.TryEmitGlsl(spirv, out var glsl, out var glslDiagnostic))
+                    {
+                        return $"// AnimeStudio: SPIRV-Cross HLSL emission unavailable: {diagnostic}\n// AnimeStudio: SPIRV-Cross Vulkan GLSL follows.\n{glsl}";
+                    }
 
-                    var module = Module.ReadFrom(decodedStream);
-                    var disassembler = new Disassembler();
-                    var disassembly = disassembler.Disassemble(module, DisassemblyOptions.Default).Replace("\r\n", "\n");
-                    return $"// AnimeStudio: SPIRV-Cross HLSL emission unavailable: {diagnostic}\n{disassembly}";
+                    string disassembly;
+                    try
+                    {
+                        var module = Module.ReadFrom(decodedStream);
+                        disassembly = new Disassembler().Disassemble(module, DisassemblyOptions.Default).Replace("\r\n", "\n");
+                    }
+                    catch (Exception e)
+                    {
+                        throw new Exception($"SPIRV-Cross HLSL: {diagnostic}; SPIRV-Cross GLSL: {glslDiagnostic}; SPIR-V 1.0 disassembler: {e.Message}", e);
+                    }
+                    return $"// AnimeStudio: SPIRV-Cross HLSL emission unavailable: {diagnostic}\n// AnimeStudio: SPIRV-Cross GLSL emission unavailable: {glslDiagnostic}\n{disassembly}";
                 }
                 else
                 {
