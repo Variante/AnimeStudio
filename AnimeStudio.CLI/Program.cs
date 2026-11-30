@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using AnimeStudio;
 using System.Collections.Generic;
 using System.IO;
@@ -361,9 +361,14 @@ namespace AnimeStudio.CLI
 
                 classTypeFilter = classTypeFilterList.ToArray();
             }
-            if (o.GroupAssetsType == AssetGroupOption.ByContainer)
+            // Container paths come from AssetBundle (and ResourceManager)
+            // objects. Use them only when the run asks for containers, and
+            // then parse AssetBundle itself: otherwise an object's container
+            // would depend on whether AssetBundle happened to share the call.
+            Studio.SkipContainer = o.GroupAssetsType != AssetGroupOption.ByContainer && o.ContainerFilter.IsNullOrEmpty();
+            if (!Studio.SkipContainer)
             {
-                TypeFlags.SetType(ClassIDType.AssetBundle, true, false);
+                TypeFlags.SetType(ClassIDType.AssetBundle, true, ClassIDType.AssetBundle.CanExport());
             }
 
             if (o.DummyDllFolder != null
@@ -479,7 +484,7 @@ namespace AnimeStudio.CLI
                 {
                     return ClassIDType.MonoBehaviour.CanExport() || ClassIDType.PlayableDirector.CanExport();
                 }
-                return types.Contains(ClassIDType.MonoBehaviour) || types.Contains(ClassIDType.PlayableDirector);
+                return types.Any(ObjectIndexJsonlWriter.IsIndexedClass);
             }
 
             return (options.AssetExportType == ExportType.JSON && ContainsIndexableType(plan.PrimaryExportTypes))

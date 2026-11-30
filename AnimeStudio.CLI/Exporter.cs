@@ -21725,7 +21725,16 @@ namespace AnimeStudio.CLI
             refInfo["resolutionStatus"] = "resolved";
             refInfo["targetType"] = target.type.ToString();
             refInfo["targetPathId"] = target.m_PathID;
-            refInfo["targetName"] = target.Name ?? "";
+            // The stored name, independent of which types share this call.
+            if (StoredObjectName.TryGet(target, out var targetName))
+            {
+                refInfo["targetName"] = targetName;
+            }
+            else
+            {
+                refInfo["targetName"] = "";
+                refInfo["targetNameStatus"] = "unreadable";
+            }
             refInfo["targetSourceFile"] = target.assetsFile?.fileName ?? "";
             refInfo["targetSourceOriginalPath"] = target.assetsFile?.originalPath ?? "";
             refInfo["targetSourceOffset"] = target.assetsFile?.offset ?? 0;

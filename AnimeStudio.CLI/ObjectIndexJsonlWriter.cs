@@ -114,6 +114,9 @@ namespace AnimeStudio.CLI
             }
         }
 
+        public static bool IsIndexedClass(ClassIDType type) =>
+            type == ClassIDType.MonoBehaviour || type == ClassIDType.PlayableDirector;
+
         public void WriteObject(
             AssetItem item,
             object payload,
@@ -123,6 +126,14 @@ namespace AnimeStudio.CLI
         )
         {
             if (item?.Asset == null || metadata == null)
+            {
+                return;
+            }
+            // The index covers the indexable classes only (the ones
+            // --object_index_jsonl requires), so a call that exports other
+            // JSON types alongside them writes the same index as one that
+            // exports them alone.
+            if (!IsIndexedClass(item.Asset.type))
             {
                 return;
             }
