@@ -455,6 +455,7 @@ namespace AnimeStudio
                         Type = objectReader.type,
                         Container = "",
                         Hash = obj.GetHash(),
+                        StreamHash = obj.GetStreamHash(),
                         Offset = assetsFile.offset
                     };
 
@@ -814,6 +815,9 @@ namespace AnimeStudio
                         serializer.Serialize(file, new
                         {
                             GameType = game.Type,
+                            // Every entry's StreamHash was computed: a missing
+                            // one means the object streams nothing.
+                            StreamHashSchema = 1,
                             AssetEntries = toExportAssets
                         });
                     }

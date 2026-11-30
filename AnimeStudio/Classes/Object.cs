@@ -64,6 +64,65 @@ namespace AnimeStudio
             }
         }
 
+        /// <summary>
+        /// XXH64 over the resource slices this object's StreamingInfo fields
+        /// name, or null when it names none. A StreamingInfo is serialized as
+        /// offset (UInt64 from 2020, UInt32 before), size (UInt32) and an
+        /// aligned "archive:/" path string, so every such string in the raw
+        /// bytes is read back with the two fields before it. A candidate whose
+        /// fields do not describe a range inside the named resource fails.
+        /// </summary>
+        public string GetStreamHash()
+        {
+            var raw = GetRawData();
+            var marker = System.Text.Encoding.ASCII.GetBytes("archive:/");
+            var wide = version[0] >= 2020;
+            var headerSize = (wide ? 8 : 4) + 4 + 4;
+            XXH64 digest = null;
+            var span = raw.AsSpan();
+            for (var start = 0; start < raw.Length;)
+            {
+                var index = span[start..].IndexOf(marker);
+                if (index < 0)
+                {
+                    break;
+                }
+                index += start;
+                start = index + marker.Length;
+                if (index < headerSize)
+                {
+                    continue;
+                }
+                var length = BitConverter.ToInt32(raw, index - 4);
+                if (length < marker.Length || index + length > raw.Length)
+                {
+                    continue;
+                }
+                var path = System.Text.Encoding.UTF8.GetString(raw, index, length);
+                long offset = wide ? (long)BitConverter.ToUInt64(raw, index - 16) : BitConverter.ToUInt32(raw, index - 12);
+                long size = BitConverter.ToUInt32(raw, index - 8);
+                if (size == 0)
+                {
+                    continue;
+                }
+                byte[] data;
+                try
+                {
+                    data = new ResourceReader(path, assetsFile, offset, size).GetData();
+                }
+                catch (Exception)
+                {
+                    // Not provably a stream reference: no reuse key.
+                    return "unreadable";
+                }
+                digest ??= new XXH64();
+                digest.Update(BitConverter.GetBytes(data.LongLength));
+                digest.Update(data);
+                start = index + length;
+            }
+            return digest?.Digest().ToString("x");
+        }
+
         public string Dump()
         {
             if (serializedType?.m_Type != null)

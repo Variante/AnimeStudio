@@ -164,9 +164,9 @@ namespace AnimeStudio.CLI
                 type = item.TypeString,
                 name = item.Text,
                 pathId = item.m_PathID,
-                sourceFile = item.SourceFile?.fileName,
-                sourceOriginalPath = item.SourceFile?.originalPath,
-                sourceOffset = item.SourceFile?.offset ?? -1,
+                // Content only: an unchanged Texture2D that moves chunk keeps
+                // byte-identical output (content-keyed asset cache). The
+                // export manifest and asset map record the location.
                 container = item.Container,
                 width = texture.m_Width,
                 height = texture.m_Height,
@@ -195,8 +195,11 @@ namespace AnimeStudio.CLI
             sb.AppendLine($"# reason: {reason}");
             sb.AppendLine($"# name: {mesh.m_Name}");
             sb.AppendLine($"# path_id: {item.m_PathID}");
-            sb.AppendLine($"# source_file: {item.SourceFile?.fileName}");
-            sb.AppendLine($"# source_offset: {item.SourceFile?.offset ?? -1}");
+            // No source file or offset: the marker must depend only on the
+            // object's content, so an unchanged mesh that moves to another
+            // chunk in a client update keeps byte-identical output and its
+            // content-keyed cache entry stays valid. The asset map and export
+            // manifest record the location.
             sb.AppendLine($"# container: {item.Container}");
             sb.AppendLine($"# vertex_count: {mesh.m_VertexCount}");
             sb.AppendLine($"# vertices_length: {mesh.m_Vertices?.Length ?? 0}");

@@ -65,6 +65,14 @@ namespace AnimeStudio
         }
         [Key(6)]
         public long Offset { get; set; } = -1;
+        // XXH64 over every resource slice (.resS/.resource) the object's
+        // StreamingInfo fields point at, in serialized order. Hash covers the
+        // object's own bytes only, so a texture or mesh whose streamed data
+        // changed under an unchanged header keeps its Hash; StreamHash does
+        // not. Null when the object streams nothing.
+        [Key(7)]
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string StreamHash { get; set; }
 
         public bool Matches(Dictionary<string, Regex> filters)
         {
